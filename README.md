@@ -79,6 +79,55 @@ The audit fails in specific, recognizable ways. The false negative: your probe r
 
 One engagement explains why I still do this manually: the automated posture scanner reported zero public buckets -- correctly. The manual pass found a presigning microservice whose expiry parameter was read directly from the user query string, capped loosely in one code path and not at all in the retry path. Every bucket was closed; every token was forgeable in validity; the scanner measured configuration and the exposure lived in one line of application code. Configuration scanners measure the bucket. The attacker measures the token.
 
+## The dialectic: cloud storage defenses at their strongest, then the drift
+
+State the defense better than the CSP docs do. A well-run storage estate is genuinely hard to enter: AWS Block Public Access enforced at both account and bucket levels with `aws:SecureTransport` required, Azure `allowSharedKeyAccess=false` killing the entire SAS economy in favor of Azure AD with RBAC scopes and short-lived user-delegation SAS, GCS uniform bucket-level access with `publicAccessPrevention`, and presigned issuance wrapped in an application service that caps expiry server-side.
+
+The bypass evolution, then, is not against those controls but around their adoption boundary. Round one: public buckets -- answered by BPA and PUP,. Round two: legacy ACLs and per-object grants surviving under the new policy layer. Round three: long-lived signed tokens minted legitimately by application code -- the modern finding, because token issuance is an application-layer behavior that no storage scanner sees. Round four, current: signing logic itself exposed -- a presigning endpoint accepting attacker-chosen keys or expiry values, converting the storage service into an arbitrary-read oracle. Where does the defense genuinely hold? On estates where storage configuration and token issuance are governed together. Where it fails: at the seam between the storage team's controls and the application team's code -- the seam no platform control spans, and the one every real finding I have filed in three years lives in.
+
+## End-to-end trace: one presigned URL, from signing code to exfiltrated backup
+
+Follow a single artifact: a presigned GET for `backups/db-dump-2026.sql` minted by an invoice microservice.
+
+1. Request, "user action -> signing call": the application asks the storage SDK to sign a URL for an invoice;.
+2. Signing, "key + expiry -> signature":.
+3. Delivery, "URL -> world":.
+4. Use, "URL -> storage": a GET arrives at the bucket; storage sees an authenticated request -- `AuthenticationType` shows the access key, not Anonymous -- and logs it as ordinary traffic.
+5. Exfiltration, "GET -> data out": 40 GB over 100 Mbps is roughly 53 minutes, inside one log rotation window on default configs.
+6. The defender's gap, "data out -> nothing": the SIEM watched for Anonymous reads; this request was signed. The only record tying the download to the leak is the referrer or volume anomaly -- if volume analytics exist at all.
+
+
+## The same weakness, three tiers of attacker
+
+A script kiddie runs a bucket-fuzzing wordlist tool against the company namespace, posts screenshots of anything listing, and moves on -- loud, anonymous, and usually stopped by BPA if the estate has any hygiene.
+
+An organized intrusion set harvests tokens first: JS bundles, mobile decompilation, CI variables, support-ticket leaks -- and uses existing signed URLs so no anomalous authentication pattern ever appears. Defenders see ordinary authenticated traffic; the tell is which objects, not how many.
+
+The advanced actor mints rather than harvests: one induced call to the exposed signing endpoint produces a fresh URL for any object, attributed to the application's own credentials, indistinguishable from the app doing its job. Prediction: tier one fires Anonymous alerts, tier two triggers volume baselines, tier three fires nothing ever -- the only control that would catch it is issuance-side review, which almost nobody runs.
+
+## A detection rule for the minting side
+
+The issuance-anomaly rule I deploy where presigning exists, in KQL over application logs:
+
+```kql
+AppServiceHTTPLogs
+| where Url contains "presign" or Url contains "generate-sas"
+| extend Key = extract(@"key=([^&]+)", 1, Url),
+ Expiry = toint(extract(@"expires=(\d+)", 1, Url))
+| where Expiry > 86400 or isempty(Key)
+| extend Verdict = iff(Expiry > 604800, "over-cap expiry",
+ iff(isempty(Key), "arbitrary key", "extended"))
+| project TimeGenerated, ClientIP, Key, Expiry, Verdict
+```
+
+The false-positive budget: legitimate long-lived media links (video platform signatures at 24 hours, CDN warm-up links) will trip the extended verdict;. The over-cap and arbitrary-key verdicts are near-zero-FP because no legitimate application path needs a 7-day-plus signature or a missing key parameter -- those exist only when the retry path or an attacker controls the parameters.
+
+## What I would hunt next
+
+Three adjacent surfaces. First, the token issuers' own endpoints: every presigning service, upload-url generator, and import wizard is an unauthenticated-or-barely-authenticated signing oracle, and I would enumerate them per estate the way enumerating buckets used to work. Second, storage-side event notification chains: S3 event notifications and Azure Event Grid subscriptions pushing bucket changes into functions and queues -- a public-write bucket with a downstream processor is a code-execution pipeline, and the write is only the first hop. Third, the backup and export pipelines specifically: they hold the crown jewels, run on schedules nobody reviews,. The instinct to generalize: the industry spent a decade securing where data rests, and the exposure moved to where credentials are minted -- every control that guards the bucket and none that guard the signature is defending the empty half of the problem.
+
+
+
 ## Closing
 
 Bucket audits are cheap, fast, and embarrassing by design -- the exposure is always simpler than anyone wants to admit. Run the three-assumption demolition on every account, every year, because the drift never stops.
