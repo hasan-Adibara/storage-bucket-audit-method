@@ -1,0 +1,31 @@
+# Lab: storage-bucket audit method against a MinIO stand-in.
+# Real cloud buckets cost accounts and credentials; a local MinIO exposes
+# the same S3 API shape so the audit's live-probe logic can be exercised
+# without touching any cloud account. Default (offline) mode needs nothing.
+#
+# One-shot setup (under 10 minutes):
+#   docker compose -f v5-lab/storage-bucket-audit-method-lab.yml up -d
+#   # create a public bucket in the MinIO console on http://localhost:9001
+#   # (minioadmin / minioadmin), then probe your own local bucket:
+#   python v5-poc/storage-bucket-audit-method-poc.py --live --url http://localhost:9000/mybucket
+#
+# Offline audit (no services needed):
+#   python v5-poc/storage-bucket-audit-method-poc.py
+# Expected: [audit] grades for the fixture (uploads-zone = F on PUBLIC-WRITE),
+#           [presign] minting-side finding (30-day PUT/DELETE presigns),
+#           [score] and a verdict line.
+#
+# AWS-shaped reproduction with your own account (optional, 10 minutes):
+#   aws s3api create-bucket --bucket my-audit-lab --acl public-read
+#   aws s3api put-bucket-logging --bucket my-audit-lab ...
+#   then run the same audit script against its URL.
+services:
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
