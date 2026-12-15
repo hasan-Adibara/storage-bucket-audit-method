@@ -156,3 +156,14 @@ Expected output: one `[audit]` line per bucket (the fixture grades uploads-zone 
 ---
 
 **Hasan Adibara** -- Pentest Team Lead (MTN Irancell), Red Team Operations, Web & Network Penetration Testing. PTES / OWASP / MITRE ATT&CK.
+
+## The senior layer
+
+### Where it breaks at scale
+Public-bucket enumeration is the entry ticket; the senior surface is *the access-decision matrix* — for each bucket: which principals (IAM, resource policy, ACL) can do which operations, and where the effective access contradicts the intent. At scale the misconfigurations are usually permission-granular: `s3:GetObject` public by design, `s3:PutObject` public by accident, and `s3:ListBucket` quietly turning a "hidden" object store into a directory.
+
+### The advanced variant
+Three lines past the matrix: *presigned-URL review* (which code paths generate them, with what expiry and what scope — the presigned upload that grants unrestricted prefix writes is the modern equivalent of a world-writable directory), *the cross-boundary paths* (bucket policies trusting an OIDC provider or a partner account — the confused-deputy edges), and *the data-classification overlay* (which of the reachable buckets hold what — the finding's severity is the data's value, and the senior audit maps content class to exposure, not just exposure alone). The advanced proof is a demonstrated read of one sensitive object through each over-grant path, from an unauthenticated position where possible.
+
+### The hand-off
+The over-grant review method is `iam-least-privilege-playbook`; the cloud peers are `aws-security-review-notes` / `azure-security-review-notes` / `gcp-security-review-notes`; the leaked-credential angle pairs with `secrets-detection-pipeline`.
