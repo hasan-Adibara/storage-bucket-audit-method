@@ -26,7 +26,7 @@ Bucket names are semi-guessable, which is exactly why discovery works. I pull fr
 
 Status codes carry meaning here: 200 on a ListObjects V2 query is an open listing, 403 with `AccessDenied` in the XML body is closed to listing but says nothing about object reads, and 404 versus 403 on a HEAD to `bucket.s3.region.amazonaws.com/dump.sql` is a name-existence oracle attackers use when names are leaked elsewhere. During external engagements I also check response headers on the main application for `x-amz-request-id` and storage-shaped error strings that fingerprint the backing store.
 
-## The operator's decision path
+## Decision points
 
 Fork one: probe a name list you built or ask for the inventory. The tempting option is asking -- the client can export a bucket list in a minute, and it feels more responsible. Wrong turn for an *external* review: the inventory answers a different question than the attacker's. The attacker has no inventory; they have guesses from JS bundles and CT logs. If you only audit what the client listed, you audit the managed estate and miss the orphaned buckets created by departed engineers -- which, in my experience, hold the 2019 database dumps. Build the guess list first, diff it against the inventory afterward, and the buckets in the guess list but not the inventory are your headline findings.
 
@@ -79,13 +79,13 @@ The audit fails in specific, recognizable ways. The false negative: your probe r
 
 One engagement explains why I still do this manually: the automated posture scanner reported zero public buckets -- correctly. The manual pass found a presigning microservice whose expiry parameter was read directly from the user query string, capped loosely in one code path and not at all in the retry path. Every bucket was closed; every token was forgeable in validity; the scanner measured configuration and the exposure lived in one line of application code. Configuration scanners measure the bucket. The attacker measures the token.
 
-## The dialectic: cloud storage defenses at their strongest, then the drift
+## Steel-manning the defense: cloud storage defenses at their strongest, then the drift
 
 State the defense better than the CSP docs do. A well-run storage estate is genuinely hard to enter: AWS Block Public Access enforced at both account and bucket levels with `aws:SecureTransport` required, Azure `allowSharedKeyAccess=false` killing the entire SAS economy in favor of Azure AD with RBAC scopes and short-lived user-delegation SAS, GCS uniform bucket-level access with `publicAccessPrevention`, and presigned issuance wrapped in an application service that caps expiry server-side.
 
 The bypass evolution, then, is not against those controls but around their adoption boundary. Round one: public buckets -- answered by BPA and PUP. Round two: legacy ACLs and per-object grants surviving under the new policy layer. Round three: long-lived signed tokens minted legitimately by application code -- the modern finding, because token issuance is an application-layer behavior that no storage scanner sees. Round four, current: signing logic itself exposed -- a presigning endpoint accepting attacker-chosen keys or expiry values, converting the storage service into an arbitrary-read oracle. Where does the defense genuinely hold? On estates where storage configuration and token issuance are governed together. Where it fails: at the seam between the storage team's controls and the application team's code.
 
-## End-to-end trace: one presigned URL, from signing code to exfiltrated backup
+## The whole path once: one presigned URL, from signing code to exfiltrated backup
 
 Follow a single artifact: a presigned GET for `backups/db-dump-2026.sql` minted by an invoice microservice.
 
